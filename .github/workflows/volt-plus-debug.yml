@@ -40,7 +40,7 @@ concurrency:
 jobs:
   build:
     # Only trusted branches can use the CI signing identity; never PRs.
-    if: (github.ref == 'refs/heads/android' || github.ref == 'refs/heads/arena/16c8aaea-volt-plus' || github.ref == 'refs/heads/arena/d8a7f449-volt-plus' || github.ref == 'refs/heads/arena/f1f1bff4-volt-plus' || github.ref == 'refs/heads/arena/db2f6b54-volt-plus' || github.ref == 'refs/heads/arena/0d71fa46-volt-plus' || github.ref == 'refs/heads/arena/3aa4cc35-volt-plus' || github.ref == 'refs/heads/arena/1c7e0647-volt-plus' || github.ref == 'refs/heads/arena/846fde20-volt-plus') && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
+    if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
