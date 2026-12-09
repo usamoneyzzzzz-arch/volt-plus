@@ -130,10 +130,10 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             .local/ci-target
-          key: android-debug-${{ runner.os }}-${{ matrix.abi }}-${{ inputs.profile || 'fast' }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-${{ github.sha }}
+          key: android-debug-${{ runner.os }}-${{ matrix.abi }}-${{ inputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-${{ github.sha }}
           restore-keys: |
-            android-debug-${{ runner.os }}-${{ matrix.abi }}-${{ inputs.profile \vert{}\vert{} 'fast' }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-
-            android-dev-${{ runner.os }}-${{ matrix.abi }}-${{ inputs.profile \vert{}\vert{} 'fast' }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-
+            android-debug-${{ runner.os }}-${{ matrix.abi }}-${{ inputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-
+            android-dev-${{ runner.os }}-${{ matrix.abi }}-${{ inputs.profile }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-
       - name: Check public source and packaging boundaries
         run: |
           python3 tools/check_public_tree.py
@@ -141,11 +141,11 @@ jobs:
       - name: Prepare private engine inputs from official downloads
         run: |
           set -o pipefail
-          python3 tools/android_prepare.py --java-home "$JAVA_HOME" 2>&1 \vert{} tee "$RUNNER_TEMP/volt-debug-build.log"
+          python3 tools/android_prepare.py --java-home "$JAVA_HOME" 2>&1 | tee "$RUNNER_TEMP/volt-debug-build.log"
       - name: Build Volt Plus Debug testing APK
         env:
           ABI: ${{ matrix.abi }}
-          PROFILE: ${{ inputs.profile || 'fast' }}
+          PROFILE: ${{ inputs.profile }}
         run: |
           set -o pipefail
           command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
@@ -153,11 +153,11 @@ jobs:
             --sdk "$ANDROID_HOME" --java-home "${JAVA_HOME_17_X64:-$JAVA_HOME}" --gradle "$(command -v gradle)" \
             --ndk-version 28.2.13676358 --build-tools-version 35.0.0 \
             --dev-build "${GITHUB_RUN_NUMBER}.${GITHUB_SHA:0:12}" \
-            --dev-version-code "$((1000 + GITHUB_RUN_NUMBER))" 2>&1 \vert{} tee "$RUNNER_TEMP/volt-debug-build.log"
+            --dev-version-code "$((1000 + GITHUB_RUN_NUMBER))" 2>&1 | tee "$RUNNER_TEMP/volt-debug-build.log"
       - name: Collect debug APK and public metadata
         env:
           ABI: ${{ matrix.abi }}
-          PROFILE: ${{ inputs.profile || 'fast' }}
+          PROFILE: ${{ inputs.profile }}
         run: |
           python3 - <<'PY'
           import hashlib, json, os, shutil
@@ -173,5 +173,28 @@ jobs:
               shutil.copyfile(source, out / dest)
           (out / 'BUILD.json').write_text(json.dumps({
               'commit': sha, 'abi': abi, 'profile': os.environ['PROFILE'],
-              '
-              
+              'debuggable': True, 'package': 'vp.net.voltplus.debug', 'label': 'Volt Plus Debug',
+              'experimental': True,
+              'run': f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{os.environ["GITHUB_RUN_ID"]}',
+          }, indent=2) + '\n')
+          PY
+      - name: Say which bit-ness the artifact is
+        env:
+          ABI: ${{ matrix.abi }}
+        run: |
+          case "$ABI" in
+            arm64-v8a) label=arm64-v8a-64-bit ;;
+            armeabi-v7a) label=armeabi-v7a-32-bit ;;
+            *) label="$ABI-both" ;;
+          esac
+          echo "ABI_LABEL=$label" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: volt-plus-debug-${{ github.run_number }}-${{ env.ABI_LABEL }}
+          path: dist/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Remove signing key
+        if: always()
+        run: rm -f .local/android/ci.keystore .local/android/debug.keystore
+        
