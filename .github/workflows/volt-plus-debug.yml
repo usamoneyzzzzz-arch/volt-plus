@@ -65,22 +65,33 @@ jobs:
           RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           python3 - <<'PY'
-          import base64, os
+          import base64, os, subprocess
           from pathlib import Path
           dev = ''.join(os.environ.get('DEV_KEYSTORE', '').split())
           release = ''.join(os.environ.get('RELEASE_KEYSTORE', '').split())
+          path = Path('.local/android/ci.keystore')
+          path.parent.mkdir(parents=True, exist_ok=True)
           if dev:
-              value, password, alias, key_password = dev, 'android', 'androiddebugkey', 'android'
+              password, alias, key_password = 'android', 'androiddebugkey', 'android'
+              path.write_bytes(base64.b64decode(dev, validate=True))
           elif release:
-              value = release
               password = os.environ['RELEASE_KEYSTORE_PASSWORD']
               alias = os.environ['RELEASE_KEY_ALIAS']
               key_password = os.environ.get('RELEASE_KEY_PASSWORD', '') or password
+              path.write_bytes(base64.b64decode(release, validate=True))
           else:
-              raise SystemExit('Missing ANDROID_DEV_KEYSTORE_BASE64 or ANDROID_KEYSTORE_BASE64 secret')
-          path = Path('.local/android/ci.keystore')
-          path.parent.mkdir(parents=True, exist_ok=True)
-          path.write_bytes(base64.b64decode(value, validate=True))
+              password, alias, key_password = 'android', 'androiddebugkey', 'android'
+              subprocess.run([
+                  'keytool', '-genkeypair', '-v',
+                  '-keystore', str(path),
+                  '-alias', alias,
+                  '-keyalg', 'RSA',
+                  '-keysize', '2048',
+                  '-validity', '10000',
+                  '-storepass', password,
+                  '-keypass', key_password,
+                  '-dname', 'CN=Android Debug,O=Android,C=US'
+              ], check=True)
           path.chmod(0o600)
           with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
               env.write(f'HORIZON_ANDROID_KEYSTORE={path.resolve()}\n')
@@ -121,209 +132,5 @@ jobs:
             .local/ci-target
           key: android-debug-${{ runner.os }}-${{ matrix.abi }}-${{ inputs.profile || 'fast' }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-${{ github.sha }}
           restore-keys: |
-            android-debug-${{ runner.os }}-${{ matrix.abi }}-${{ inputs.profile || 'fast' }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-
-            android-dev-${{ runner.os }}-${{ matrix.abi }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-
-      - name: Check public source and packaging boundaries
-        run: |
-          python3 tools/check_public_tree.py
-          python3 -m unittest discover -s tests -p 'test_android_release_audit.py'
-      - name: Prepare private engine inputs from official downloads
-        run: |
-          set -o pipefail
-          python3 tools/android_prepare.py --java-home "$JAVA_HOME" 2>&1 | tee "$RUNNER_TEMP/volt-debug-build.log"
-      - name: Build Volt Plus Debug testing APK
-        env:
-          ABI: ${{ matrix.abi }}
-          PROFILE: ${{ inputs.profile || 'fast' }}
-        run: |
-          set -o pipefail
-          command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
-          python3 tools/android_build.py --abi "$ABI" --debug-apk --profile "$PROFILE" \
-            --sdk "$ANDROID_HOME" --java-home "${JAVA_HOME_17_X64:-$JAVA_HOME}" --gradle "$(command -v gradle)" \
-            --ndk-version 28.2.13676358 --build-tools-version 35.0.0 \
-            --dev-build "${GITHUB_RUN_NUMBER}.${GITHUB_SHA:0:12}" \
-            --dev-version-code "$((1000 + GITHUB_RUN_NUMBER))" 2>&1 | tee "$RUNNER_TEMP/volt-debug-build.log"
-      - name: Report build errors on failure
-        if: failure()
-        run: |
-          python3 - <<'PY'
-          import os
-          from pathlib import Path
-          log = Path(os.environ['RUNNER_TEMP']) / 'volt-debug-build.log'
-          if log.is_file():
-              lines = log.read_text(errors='replace').splitlines()
-              hits = [i for i, l in enumerate(lines) if 'error[' in l or l.lstrip().startswith('error:') or 'FAILURE:' in l or '.java:' in l or 'Debug APK failed' in l or 'Traceback (most recent call last)' in l]
-              if not hits:
-                  hits = [max(0, len(lines) - 10)]
-              for idx in hits[:40]:
-                  message = '\n'.join(lines[idx:min(len(lines), idx + 9)])
-                  message = message.replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-                  print(f'::error::{message}')
-          PY
-      - name: Collect debug APK and public metadata
-        env:
-          ABI: ${{ matrix.abi }}
-          PROFILE: ${{ inputs.profile || 'fast' }}
-        run: |
-          python3 - <<'PY'
-          import hashlib, json, os, shutil
-          from pathlib import Path
-          out = Path('dist')
-          out.mkdir()
-          sha, abi = os.environ['GITHUB_SHA'], os.environ['ABI']
-          name = f'Volt-Plus-Debug.{os.environ["GITHUB_RUN_NUMBER"]}.{sha[:12]}-{abi}.apk'
-          apk = out / name
-          shutil.copyfile(Path('.local/android/apk') / abi / 'volt-plus-debug.apk', apk)
-          (out / 'SHA256SUMS.txt').write_text(f'{hashlib.sha256(apk.read_bytes()).hexdigest()}  {name}\n')
-          for source, dest in [('LICENSE', 'LICENSE.txt'), ('THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.md')]:
-              shutil.copyfile(source, out / dest)
-          (out / 'BUILD.json').write_text(json.dumps({
-              'commit': sha, 'abi': abi, 'profile': os.environ['PROFILE'],
-              'debuggable': True, 'package': 'vp.net.voltplus.debug', 'label': 'Volt Plus Debug',
-              'experimental': True,
-              'run': f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{os.environ["GITHUB_RUN_ID"]}',
-          }, indent=2) + '\n')
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write(
-                  f'### Volt Plus Debug APK: {abi}\n\n'
-                  f'- Package: `vp.net.voltplus.debug` (`Volt Plus Debug`, debuggable)\n'
-                  f'- Commit: `{sha}` (`{os.environ["PROFILE"]}` profile)\n\n'
-                  'Installs side-by-side with the main `Volt Plus` app for isolated testing.\n'
-              )
-          PY
-      - name: Say which bit-ness the artifact is
-        env:
-          ABI: ${{ matrix.abi }}
-        run: |
-          case "$ABI" in
-            arm64-v8a) label=arm64-v8a-64-bit ;;
-            armeabi-v7a) label=armeabi-v7a-32-bit ;;
-            *) label="$ABI-both" ;;
-          esac
-          echo "ABI_LABEL=$label" >> "$GITHUB_ENV"
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: volt-plus-debug-${{ github.run_number }}-${{ env.ABI_LABEL }}
-          path: dist/
-          if-no-files-found: error
-          retention-days: 14
-      - name: Remove signing key
-        if: always()
-        run: rm -f .local/android/ci.keystore .local/android/debug.keystore
-
-  universal:
-    needs: build
-    if: needs.build.result == 'success'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4
-        with:
-          persist-credentials: false
-      - name: Restore the debug APK signing identity
-        env:
-          DEV_KEYSTORE: ${{ secrets.ANDROID_DEV_KEYSTORE_BASE64 }}
-          RELEASE_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
-          RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
-          RELEASE_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
-          RELEASE_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
-        run: |
-          python3 - <<'PY'
-          import base64, os
-          from pathlib import Path
-          dev = ''.join(os.environ.get('DEV_KEYSTORE', '').split())
-          release = ''.join(os.environ.get('RELEASE_KEYSTORE', '').split())
-          if dev:
-              value, password, alias, key_password = dev, 'android', 'androiddebugkey', 'android'
-          elif release:
-              value = release
-              password = os.environ['RELEASE_KEYSTORE_PASSWORD']
-              alias = os.environ['RELEASE_KEY_ALIAS']
-              key_password = os.environ.get('RELEASE_KEY_PASSWORD', '') or password
-          else:
-              raise SystemExit('Missing ANDROID_DEV_KEYSTORE_BASE64 or ANDROID_KEYSTORE_BASE64 secret')
-          path = Path('.local/android/ci.keystore')
-          path.parent.mkdir(parents=True, exist_ok=True)
-          path.write_bytes(base64.b64decode(value, validate=True))
-          path.chmod(0o600)
-          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as env:
-              env.write(f'HORIZON_ANDROID_KEYSTORE={path.resolve()}\n')
-              env.write(f'HORIZON_ANDROID_KEYSTORE_PASSWORD={password}\n')
-              env.write(f'HORIZON_ANDROID_KEY_ALIAS={alias}\n')
-              env.write(f'HORIZON_ANDROID_KEY_PASSWORD={key_password}\n')
-          PY
-      - uses: actions/setup-java@cf277c60eb25467037889841efdb72551f06f6c3 # v4
-        with:
-          distribution: temurin
-          java-version: '25'
-      - name: Install Android build tools
-        run: |
-          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          if [[ ! -x "$sdkmanager" ]]; then
-            sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' | sort -V | tail -n 1)
-          fi
-          test -x "$sdkmanager"
-          "$sdkmanager" --sdk_root="$ANDROID_HOME" 'build-tools;35.0.0'
-      - name: Download both debug architecture builds
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: gh run download "$GITHUB_RUN_ID" --pattern 'volt-plus-debug-*-arm*' --dir apks --repo "$GITHUB_REPOSITORY"
-      - name: Merge into universal debug APK and sign
-        run: |
-          set -x
-          set -o pipefail
-          arm64=$(find apks -path '*arm64-v8a*' -name '*.apk' | head -n 1)
-          armv7=$(find apks -path '*armeabi-v7a*' -name '*.apk' | head -n 1)
-          echo "arm64=$arm64"; echo "armv7=$armv7"
-          ls -la apks/ "$arm64" "$armv7"
-          test -n "$arm64" && test -n "$armv7"
-          mkdir -p dist
-          python3 tools/universal_apk.py --arm64 "$arm64" --armv7 "$armv7" \
-            --out "dist/Volt-Plus-Debug.${GITHUB_RUN_NUMBER}.${GITHUB_SHA:0:12}-universal.apk" \
-            --build-tools "$ANDROID_HOME/build-tools/35.0.0" --sign --schemes v2,v3 2>&1 | tee "$RUNNER_TEMP/universal.log"
-      - name: Say why the universal debug APK failed
-        if: failure()
-        run: |
-          python3 - <<'PY'
-          import os, re
-          from pathlib import Path
-          path = Path(os.environ['RUNNER_TEMP']) / 'universal.log'
-          text = path.read_text(errors='replace') if path.exists() else 'no log was written'
-          text = re.sub(r'\x1b\[[0-9;]*m', '', text)
-          sensitive = [v for k, v in os.environ.items() if v and ('PASSWORD' in k or 'TOKEN' in k or 'KEYSTORE' in k)]
-          for value in sensitive:
-              text = text.replace(value, '[redacted]')
-          message = text[-3000:].replace('%', '%25').replace('\r', '%0D').replace('\n', '%0A')
-          print('::error::' + message)
-          PY
-      - name: Checksums, notices and summary
-        env:
-          PROFILE: ${{ inputs.profile || 'fast' }}
-        run: |
-          python3 - <<'PY'
-          import hashlib, json, os, shutil
-          from pathlib import Path
-          out = Path('dist')
-          apk = next(out.glob('*universal.apk'))
-          digest = hashlib.sha256(apk.read_bytes()).hexdigest()
-          (out / 'SHA256SUMS.txt').write_text(f'{digest}  {apk.name}\n')
-          for source, dest in [('LICENSE', 'LICENSE.txt'), ('THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.md')]:
-              shutil.copyfile(source, out / dest)
-          (out / 'BUILD.json').write_text(json.dumps({
-              'commit': os.environ['GITHUB_SHA'], 'abi': 'universal', 'profile': os.environ['PROFILE'],
-              'debuggable': True, 'package': 'vp.net.voltplus.debug', 'label': 'Volt Plus Debug',
-              'experimental': True, 'sha256': digest,
-              'run': f'https://github.com/{os.environ["GITHUB_REPOSITORY"]}/actions/runs/{os.environ["GITHUB_RUN_ID"]}',
-          }, indent=2) + '\n')
-          with open(os.environ['GITHUB_STEP_SUMMARY'], 'a') as summary:
-              summary.write(f'### Volt Plus Debug APK: universal\n\n`{apk.name}` — {apk.stat().st_size:,} bytes\n\nSHA-256: `{digest}`\n')
-          PY
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: volt-plus-debug-${{ github.run_number }}-universal
-          path: dist/
-          if-no-files-found: error
-          retention-days: 14
-      - name: Remove signing key
-        if: always()
-        run: rm -f .local/android/ci.keystore .local/android/debug.keystore
+            android-debug-${{ runner.os }}-${{ matrix.abi }}-${{ inputs.
+            
