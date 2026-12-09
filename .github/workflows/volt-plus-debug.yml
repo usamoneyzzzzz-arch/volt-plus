@@ -130,6 +130,48 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             .local/ci-target
-          key:             android-debug-${{ runner.os }}-${{ matrix.abi }}-${{ inputs.profile || 'fast' }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-
-            android-dev-${{ runner.os }}-${{ matrix.abi }}-${{ inputs.profile || 'fast' }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-
-            
+          key: android-debug-${{ runner.os }}-${{ matrix.abi }}-${{ inputs.profile || 'fast' }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-${{ github.sha }}
+          restore-keys: |
+            android-debug-${{ runner.os }}-${{ matrix.abi }}-${{ inputs.profile \vert{}\vert{} 'fast' }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-
+            android-dev-${{ runner.os }}-${{ matrix.abi }}-${{ inputs.profile \vert{}\vert{} 'fast' }}-${{ hashFiles('Cargo.lock', 'rust-toolchain.toml', 'packaging/android/build.gradle') }}-
+      - name: Check public source and packaging boundaries
+        run: |
+          python3 tools/check_public_tree.py
+          python3 -m unittest discover -s tests -p 'test_android_release_audit.py'
+      - name: Prepare private engine inputs from official downloads
+        run: |
+          set -o pipefail
+          python3 tools/android_prepare.py --java-home "$JAVA_HOME" 2>&1 \vert{} tee "$RUNNER_TEMP/volt-debug-build.log"
+      - name: Build Volt Plus Debug testing APK
+        env:
+          ABI: ${{ matrix.abi }}
+          PROFILE: ${{ inputs.profile || 'fast' }}
+        run: |
+          set -o pipefail
+          command -v ffmpeg >/dev/null || (sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg)
+          python3 tools/android_build.py --abi "$ABI" --debug-apk --profile "$PROFILE" \
+            --sdk "$ANDROID_HOME" --java-home "${JAVA_HOME_17_X64:-$JAVA_HOME}" --gradle "$(command -v gradle)" \
+            --ndk-version 28.2.13676358 --build-tools-version 35.0.0 \
+            --dev-build "${GITHUB_RUN_NUMBER}.${GITHUB_SHA:0:12}" \
+            --dev-version-code "$((1000 + GITHUB_RUN_NUMBER))" 2>&1 \vert{} tee "$RUNNER_TEMP/volt-debug-build.log"
+      - name: Collect debug APK and public metadata
+        env:
+          ABI: ${{ matrix.abi }}
+          PROFILE: ${{ inputs.profile || 'fast' }}
+        run: |
+          python3 - <<'PY'
+          import hashlib, json, os, shutil
+          from pathlib import Path
+          out = Path('dist')
+          out.mkdir()
+          sha, abi = os.environ['GITHUB_SHA'], os.environ['ABI']
+          name = f'Volt-Plus-Debug.{os.environ["GITHUB_RUN_NUMBER"]}.{sha[:12]}-{abi}.apk'
+          apk = out / name
+          shutil.copyfile(Path('.local/android/apk') / abi / 'volt-plus-debug.apk', apk)
+          (out / 'SHA256SUMS.txt').write_text(f'{hashlib.sha256(apk.read_bytes()).hexdigest()}  {name}\n')
+          for source, dest in [('LICENSE', 'LICENSE.txt'), ('THIRD_PARTY_NOTICES.md', 'THIRD_PARTY_NOTICES.md')]:
+              shutil.copyfile(source, out / dest)
+          (out / 'BUILD.json').write_text(json.dumps({
+              'commit': sha, 'abi': abi, 'profile': os.environ['PROFILE'],
+              '
+              
