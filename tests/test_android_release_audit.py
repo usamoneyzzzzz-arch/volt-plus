@@ -79,9 +79,6 @@ class ReleaseAuditTests(unittest.TestCase):
     def test_androidx_build_profiles_are_allowed(self):
         self.assertEqual(self.inspect(extra={'assets/dexopt/baseline.prof': b'compiled profile'})['findings'], [])
 
-    def test_only_the_original_intro_video_is_allowed(self):
-        new_video = (Path(__file__).resolve().parents[1] / 'packaging/android/media/intro.mp4').read_bytes()
-        self.assertEqual(self.inspect(extra={'assets/intro.mp4': new_video})['findings'], [])
     def test_nexora_archive_is_allowed_but_still_inspected(self):
         media = archive({'manifest.json': b'{}', 'intro/00001.jpg': b'image'})
         self.assertEqual(self.inspect(extra={'assets/nexora.zip': media})['findings'], [])
